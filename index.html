@@ -5987,4 +5987,124 @@ const AUTO_MSG = {
 })();
 
 </script>
+  <script>
+(function () {
+  const NS = (typeof CONFIG !== "undefined" && CONFIG.ns) ? CONFIG.ns : "pk_";
+  const ADMINS = (typeof CONFIG !== "undefined" && CONFIG.adminEmails) ? CONFIG.adminEmails : [];
+
+  // 1. TOMBOL LOGOUT DI POJOK KANAN ATAS (#userSlot)
+  function injectLogoutBtn() {
+    const slot = document.getElementById("userSlot");
+    if (!slot || document.getElementById("pkLogoutBtn")) return;
+
+    const btn = document.createElement("button");
+    btn.id = "pkLogoutBtn";
+    btn.className = "btn sm";
+    btn.type = "button";
+    btn.textContent = "Keluar";
+    btn.style.marginLeft = "8px";
+    btn.style.borderColor = "var(--bad)";
+    btn.style.color = "var(--bad)";
+
+    btn.onclick = async () => {
+      if (!confirm("Keluar dari akun sekarang?")) return;
+      try {
+        if (window.firebase && firebase.auth && firebase.auth().currentUser) {
+          await firebase.auth().signOut();
+        }
+        // Bersihkan sesi lokal (jika mode demo / penyimpanan lokal dipakai)
+        Object.keys(localStorage).forEach(k => {
+          if (k.startsWith(NS) || k.includes("pajak") || k.includes("auth")) {
+            localStorage.removeItem(k);
+          }
+        });
+        location.hash = "#beranda";
+        location.reload();
+      } catch (err) {
+        alert("Gagal keluar: " + err.message);
+      }
+    };
+
+    slot.appendChild(btn);
+  }
+
+  // 2. TOMBOL HAPUS USER DI HALAMAN #pengguna
+  async function deleteUserByEmail(email, rowEl) {
+    if (!email) return;
+    if (ADMINS.includes(email)) {
+      alert("Akun admin utama (" + email + ") tidak dapat dihapus.");
+      return;
+    }
+    if (!confirm("Hapus data pengguna " + email + " dari daftar?\n(Catatan: untuk menghapus akun login secara permanen, hapus juga di menu Authentication Firebase Console.)")) {
+      return;
+    }
+
+    try {
+      const db = firebase.firestore();
+      // Cari nama koleksi pengguna yang berawalan CONFIG.ns (umumnya pk_users)
+      const candidates = [NS + "users", NS + "profiles", "users"];
+      let deleted = 0;
+
+      for (const col of candidates) {
+        try {
+          const snap = await db.collection(col).where("email", "==", email).get();
+          for (const doc of snap.docs) {
+            await doc.ref.delete();
+            deleted++;
+          }
+        } catch (e) { /* abaikan jika koleksi tidak ada */ }
+      }
+
+      if (deleted > 0) {
+        if (rowEl) rowEl.remove();
+        alert("Data pengguna " + email + " berhasil dihapus.");
+      } else {
+        alert("Dokumen pengguna tidak ditemukan di Firestore (pastikan Firestore Rules mengizinkan delete untuk admin).");
+      }
+    } catch (err) {
+      alert("Gagal menghapus: " + err.message);
+    }
+  }
+
+  function injectDeleteUserBtns() {
+    if (!location.hash.includes("pengguna")) return;
+    const main = document.getElementById("main");
+    if (!main) return;
+
+    // Cari semua tombol "Ubah email" lalu sisipkan tombol "Hapus" di sebelahnya
+    main.querySelectorAll("button").forEach(editBtn => {
+      if (editBtn.textContent.trim() !== "Ubah email") return;
+      if (editBtn.parentElement.querySelector(".pk-del-user")) return;
+
+      const row = editBtn.closest("tr, .card, div");
+      const text = row ? row.innerText : "";
+      const match = text.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+      const email = match ? match[0] : "";
+
+      // Jangan pasang tombol hapus pada akun admin sendiri
+      if (!email || ADMINS.includes(email)) return;
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn sm pk-del-user";
+      delBtn.textContent = "Hapus";
+      delBtn.style.marginLeft = "6px";
+      delBtn.style.borderColor = "var(--bad)";
+      delBtn.style.color = "var(--bad)";
+      delBtn.onclick = () => deleteUserByEmail(email, editBtn.closest("tr") || row);
+
+      editBtn.insertAdjacentElement("afterend", delBtn);
+    });
+  }
+
+  // Pantau perubahan tampilan (SPA routing) agar tombol selalu muncul saat halaman dirender ulang
+  const observer = new MutationObserver(() => {
+    injectLogoutBtn();
+    injectDeleteUserBtns();
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+  window.addEventListener("hashchange", injectDeleteUserBtns);
+  setTimeout(() => { injectLogoutBtn(); injectDeleteUserBtns(); }, 800);
+})();
+</script>
 </body></html>
