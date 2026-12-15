@@ -2451,7 +2451,8 @@ function makeDemoStore(){
     async getPromo(){ return load().promo || null; },
     async savePromo(d){ const s = load(); s.promo = d; persist(); },
     async adminUsers(){ const s = load(); return Object.entries(s.users).map(([id, u]) => ({ id, ...u.profile, email: u.email, fixEmail: u.fixEmail || "", last: s.current === id ? Date.now() : null })); },
-    async adminSetEmail(uid, email){ const s = load(); if (!s.users[uid]) throw "Pengguna tidak ditemukan."; if (email) s.users[uid].fixEmail = email; else delete s.users[uid].fixEmail; persist(); }
+    async adminSetEmail(uid, email){ const s = load(); if (!s.users[uid]) throw "Pengguna tidak ditemukan."; if (email) s.users[uid].fixEmail = email; else delete s.users[uid].fixEmail; persist(); },
+    async adminDeleteUser(uid){ const s = load(); if (!s.users[uid]) throw "Pengguna tidak ditemukan."; if (s.current === uid) throw "Akun yang sedang dipakai tidak bisa dihapus."; delete s.users[uid]; persist(); }
   };
 }
 
@@ -2475,6 +2476,8 @@ async function makeFirebaseStore(cfg){
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") touch(); });
   setInterval(() => { if (document.visibilityState === "visible") touch(); }, 125000);
   async function loadProfile(u){
+    let gone = null; try { gone = await db.collection(NS + "deletedUsers").doc(u.uid).get(); } catch (_) {}
+    if (gone && gone.exists){ const er = new Error("deleted"); er.deleted = true; throw er; }
     const ref = users().doc(u.uid); let s = await ref.get();
     if (!s.exists){ await ref.set(newProfile(u.displayName || (u.email || "").split("@")[0])); s = await ref.get(); }
     const d = s.data();
@@ -2483,7 +2486,7 @@ async function makeFirebaseStore(cfg){
   }
   return {
     mode: "firebase",
-    init(f){ cb = f; auth.onAuthStateChanged(async u => { if (!u){ cur = null; cb(null, null); return; } cur = { uid: u.uid, email: u.email }; try { cb(cur, await loadProfile(u)); } catch (e){ console.error(e); cb(cur, newProfile(u.displayName)); } }); },
+    init(f){ cb = f; auth.onAuthStateChanged(async u => { if (!u){ cur = null; cb(null, null); return; } cur = { uid: u.uid, email: u.email }; try { cb(cur, await loadProfile(u)); } catch (e){ if (e && e.deleted){ cur = null; try { await auth.signOut(); } catch (_){} cb(null, null); setTimeout(() => toast("Akun ini sudah dihapus oleh admin."), 300); return; } console.error(e); cb(cur, newProfile(u.displayName)); } }); },
     async signUp(name, email, pass){ const c = await auth.createUserWithEmailAndPassword(email.trim(), pass); await c.user.updateProfile({ displayName: name }); c.user.sendEmailVerification().catch(() => {}); await users().doc(c.user.uid).set(newProfile(name)); cur = { uid: c.user.uid, email: c.user.email }; cb(cur, await loadProfile(c.user)); },
     async signIn(email, pass){ await auth.signInWithEmailAndPassword(email.trim(), pass); },
     async google(){ await auth.signInWithPopup(new fb.auth.GoogleAuthProvider()); },
@@ -2544,6 +2547,15 @@ async function makeFirebaseStore(cfg){
     async adminSetEmail(uid, email){
       const ref = db.collection((CONFIG.ns || "") + "emailFix").doc(uid);
       if (!email) await ref.delete(); else await ref.set({ email, at: Date.now(), by: cur && cur.email || "" });
+    },
+    /* Admin menghapus pengguna: data profil dihapus dan akun ditandai di deletedUsers agar tidak bisa masuk lagi.
+       Sertifikat (certificates) dan riwayat kode (redemptions) sengaja dipertahankan. */
+    async adminDeleteUser(uid, info){
+      if (!cur || uid === cur.uid) throw "Akun admin yang sedang dipakai tidak bisa dihapus.";
+      const b = db.batch();
+      b.set(db.collection(NS + "deletedUsers").doc(uid), { email: (info && info.email) || "", name: (info && info.name) || "", at: Date.now(), by: cur.email || "" });
+      b.delete(users().doc(uid)); b.delete(db.collection(NS + "userEmails").doc(uid)); b.delete(db.collection(NS + "emailFix").doc(uid));
+      await b.commit();
     },
     async adminUsers(){
       const [us, es, fx] = await Promise.all([users().get(), db.collection(NS + "userEmails").get().catch(() => null), db.collection((CONFIG.ns || "") + "emailFix").get().catch(() => null)]);
@@ -3884,9 +3896,10 @@ vPengguna.after = async () => {
   const filtered = () => { const q = $("#uQ").value.trim().toLowerCase(), f = $("#uF").value;
     return rows.filter(r => (!q || [r.name, r.email, r.fixEmail, r.premiumCode].join(" ").toLowerCase().includes(q)) && (!f || (f === "p" && r.premium) || (f === "g" && !r.premium) || (f === "c" && r.certTxt))); };
   const draw = () => { const k = $("#uS").value === "new" ? "createdAt" : "last"; const list = filtered().sort((a, b) => (b[k] || 0) - (a[k] || 0));
-    $("#uBody").innerHTML = list.map((r, i) => `<tr><td class="mono">${i + 1}</td><td><b>${esc(r.name || "Pengguna")}</b><br><span class="muted">${esc(r.email || "–")}</span>${r.fixEmail ? `<br><span class="pill done" style="font-size:.74rem" title="Email yang benar (dipakai untuk aktivasi premium)">✓ ${esc(r.fixEmail)}</span>` : ""}<br><button class="btn sm" type="button" data-fe="${esc(r.id)}" style="margin-top:4px">Ubah email</button></td><td>${fmtDT(r.createdAt)}</td><td style="white-space:nowrap">${lastCell(r.last)}</td><td class="mono" style="text-align:right">${r.xp || 0}</td><td class="mono">${r.nL}/${ALL_LESSONS.length}</td><td class="mono">${r.nE}/${ALL_EX.length}</td><td>${r.premium ? `<span class="pill done">Premium</span><br><span class="mono muted" style="font-size:.78rem">${esc(r.premiumCode || "")}</span>` : `<span class="pill">Gratis</span>`}</td><td>${esc(r.postTxt || "–")}</td><td class="mono" style="font-size:.8rem">${esc(r.certTxt || "–")}</td></tr>`).join("")
+    $("#uBody").innerHTML = list.map((r, i) => `<tr><td class="mono">${i + 1}</td><td><b>${esc(r.name || "Pengguna")}</b><br><span class="muted">${esc(r.email || "–")}</span>${r.fixEmail ? `<br><span class="pill done" style="font-size:.74rem" title="Email yang benar (dipakai untuk aktivasi premium)">✓ ${esc(r.fixEmail)}</span>` : ""}<br><button class="btn sm" type="button" data-fe="${esc(r.id)}" style="margin-top:4px">Ubah email</button>${S.user && r.id === S.user.uid ? "" : ` <button class="btn sm" type="button" data-del="${esc(r.id)}" style="margin-top:4px;color:var(--bad);border-color:var(--bad)">Hapus</button>`}</td><td>${fmtDT(r.createdAt)}</td><td style="white-space:nowrap">${lastCell(r.last)}</td><td class="mono" style="text-align:right">${r.xp || 0}</td><td class="mono">${r.nL}/${ALL_LESSONS.length}</td><td class="mono">${r.nE}/${ALL_EX.length}</td><td>${r.premium ? `<span class="pill done">Premium</span><br><span class="mono muted" style="font-size:.78rem">${esc(r.premiumCode || "")}</span>` : `<span class="pill">Gratis</span>`}</td><td>${esc(r.postTxt || "–")}</td><td class="mono" style="font-size:.8rem">${esc(r.certTxt || "–")}</td></tr>`).join("")
       || `<tr><td colspan="10" class="muted">Tidak ada pengguna yang cocok.</td></tr>`;
-    $all("[data-fe]").forEach(b => b.onclick = () => ubahEmail(rows.find(x => x.id === b.dataset.fe), draw)); };
+    $all("[data-fe]").forEach(b => b.onclick = () => ubahEmail(rows.find(x => x.id === b.dataset.fe), draw));
+    $all("[data-del]").forEach(b => b.onclick = () => hapusPengguna(rows.find(x => x.id === b.dataset.del), () => vPengguna.after())); };
   $("#uQ").oninput = draw; $("#uF").onchange = draw; $("#uS").onchange = draw;
   $("#uPromo").onclick = () => emailPromo(rows);
   $("#uCsv").onclick = () => {
@@ -3990,6 +4003,28 @@ function ubahEmail(r, done){
   $("#feOk").onclick = () => { const v = $("#feIn").value.trim().toLowerCase(); if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v)){ $("#feMsg").textContent = "Format email belum benar."; return; } save(v); };
   if ($("#feDel")) $("#feDel").onclick = () => save("");
   $("#feIn").focus();
+}
+/* Admin: hapus pengguna (dengan konfirmasi ketik HAPUS) */
+function hapusPengguna(r, done){
+  if (!r) return;
+  const m = $("#feModal");
+  m.innerHTML = `<div class="search-pop" id="hdP"><div class="search-box" role="dialog" aria-label="Hapus pengguna" style="max-width:520px;padding:18px;display:grid;gap:10px">
+    <b style="font-size:1.1rem;color:var(--bad)">Hapus pengguna</b>
+    <div style="font-size:.95rem"><b>${esc(r.name || "Pengguna")}</b><br><span class="muted">${esc(r.email || "–")}</span><br><span class="muted">XP ${r.xp || 0} · ${r.premium ? "Premium" : "Gratis"}</span></div>
+    <p class="muted" style="font-size:.86rem;margin:0">Profil, progres, XP, dan status premium pengguna ini akan <b>dihapus permanen</b>, dan ia tidak bisa masuk lagi ke situs. Sertifikat yang sudah terbit dan riwayat pemakaian kode tetap tersimpan. Akun loginnya di Firebase Authentication tidak ikut terhapus; kalau mau, hapus manual lewat Firebase Console.</p>
+    <label class="lbl" for="hdIn">Ketik <b>HAPUS</b> untuk melanjutkan</label>
+    <input class="inp" id="hdIn" autocomplete="off" placeholder="HAPUS">
+    <div id="hdMsg" class="err" style="font-size:.88rem"></div>
+    <div class="row" style="gap:8px;justify-content:flex-end"><button class="btn" id="hdX" type="button">Batal</button><button class="btn pri" id="hdOk" type="button" style="background:var(--bad);border-color:var(--bad)" disabled>Hapus pengguna</button></div></div></div>`;
+  const close = () => { m.innerHTML = ""; };
+  $("#hdX").onclick = close; $("#hdP").addEventListener("click", e => { if (e.target.id === "hdP") close(); });
+  $("#hdIn").oninput = e => { $("#hdOk").disabled = e.target.value.trim() !== "HAPUS"; };
+  $("#hdOk").onclick = async () => {
+    $("#hdOk").disabled = true;
+    try { await S.store.adminDeleteUser(r.id, { email: r.email, name: r.name }); close(); toast("Pengguna dihapus."); done(); }
+    catch (e){ $("#hdMsg").textContent = errMsg(e) + ". Pastikan Rules Firestore terbaru sudah di-Publish."; $("#hdOk").disabled = false; }
+  };
+  $("#hdIn").focus();
 }
 /* ---------- Latihan jurnal ---------- */
 const jLocked = j => modLocked(j.m);
