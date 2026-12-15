@@ -2562,7 +2562,7 @@ const $all = s => EA_ROOT.querySelectorAll(s);
 const RP = window.EA_PREFIX || "";
 function curRoute(){ const h = location.hash.slice(1); if (!RP) return h || "beranda"; return h.startsWith(RP) ? (h.slice(RP.length) || "beranda") : null; }
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
-const isPremium = () => !!(S.profile && S.profile.premium);
+const isPremium = () => true;
 const modLocked = mid => MOD[mid].premium && !isPremium();
 const exLocked = ex => ex.id.startsWith("t") ? (!ex.free && !isPremium()) : modLocked(ex.m);
 const lvlTitle = xp => xp >= 900 ? "Master" : xp >= 400 ? "Mahir" : xp >= 100 ? "Terampil" : "Pemula";
